@@ -49,6 +49,57 @@ The PDFs themselves are always read from this computer. Stored attachments use
 `~/Zotero/storage` by default (set `zotero_storage_dir` if yours is elsewhere);
 linked attachments use their absolute path or the configured linked-file base.
 
+## Desktop GUI (Windows and Linux)
+
+A small Czech-language Tkinter interface is included, in the same style as
+PDF Cleaner. It uses the existing extraction pipeline and supports a standalone
+PDF, a Zotero collection (including subcollections), one item, or the whole library.
+
+**Windows:** double-click `Spustit.cmd`. On first launch it creates a local
+`.venv` and installs `requirements.txt`; Python 3.10+ with Tcl/Tk and internet
+access for installation are required. You can also run `Setup.ps1` in PowerShell.
+
+**Linux:** use Python 3.10+ with Tk, venv and a graphical desktop. On Debian/Ubuntu,
+install the system components with `sudo apt install python3 python3-venv python3-tk`,
+then run:
+
+```bash
+bash ./Spustit.sh
+```
+
+The launcher runs `setup.sh` automatically when dependencies are missing. After
+setup, either platform can start the GUI directly with its virtual environment:
+
+```powershell
+# Windows
+.\.venv\Scripts\python.exe zotero_pdf_miner_gui.py
+```
+
+```bash
+# Linux
+.venv/bin/python zotero_pdf_miner_gui.py
+```
+
+1. On **Převod**, choose a PDF or Zotero source and, optionally, an output folder.
+   An empty output folder follows the CLI defaults: beside a standalone PDF,
+   or the configured `markdown/` directory (plus the collection name) for Zotero.
+2. For Zotero, **Nastavení** defaults to the running local API. Enable local API
+   access in Zotero first. Web API credentials, storage and linked-file folders
+   can be entered in this tab; `config.ini` and environment values are loaded
+   automatically. Changes in the window last for the current session only;
+   API keys are passed in the child environment, never command-line arguments.
+3. **Formátování** contains script/equation modes, metadata and other extraction
+   options. **Jen vypsat plán** previews work without writing any Markdown.
+4. Click **Spustit převod**. The live log includes extraction warnings and errors.
+   **Otevřít výstupní složku** opens the destination after the run.
+
+Existing Markdown is preserved unless **Přepsat existující Markdown** is selected
+and confirmed. **Zastavit** terminates the current export; completed files remain
+and a new run skips them. An interrupted `.md.part` file may remain and will be
+replaced when that paper is retried. Original PDFs and Zotero data are not modified.
+The CLI remains available as before. Tkinter is a system/Python component, not a
+pip dependency; Linux requires an active graphical session (`DISPLAY`/Wayland).
+
 ## Usage
 
 A whole collection (by name or key), into `markdown/<collection name>/`:
@@ -165,6 +216,9 @@ Three passes per PDF:
    hyphens lost to line-end dehyphenation, and figure-internal text.
 
 `python -m unittest -v` runs the formatting, CLI, extraction and equation tests.
+It also tests GUI export subprocesses, Unicode paths, overwrite protection and
+cancellation. Native window tests run when a graphical desktop is available;
+GUI tests are skipped if the optional Tkinter system package is absent.
 
 Relative linked attachments use Zotero's **Linked Attachment Base Directory**,
 not its storage folder. Set `zotero_linked_attachment_base_dir` in `config.ini`

@@ -6,6 +6,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.uv-cache/
 
 # Extracted text (default output folder) and interrupted writes
 markdown/
