@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Before anything imports pymupdf, which creates the layout model sessions.
+import model_threads  # noqa: F401
 import equations
 import pdf_hints
 import sciformat

@@ -280,6 +280,18 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(self.app.last_output, collection)
             self.assertFalse(self.app.open_button.instate(["disabled"]))
 
+    def test_parallel_jobs_default_reaches_the_command(self):
+        from zotero_pdf_miner_gui import DEFAULT_JOBS
+
+        self.assertEqual(self.app.jobs_var.get(), str(DEFAULT_JOBS))
+        self.app.mode_var.set("Celá knihovna")
+        self.app._refresh_source()
+        command = self.app._export_options().command()
+        if DEFAULT_JOBS > 1:
+            self.assertEqual(command[command.index("--jobs") + 1], str(DEFAULT_JOBS))
+        else:
+            self.assertNotIn("--jobs", command)
+
     def test_validation_is_visible_without_starting_a_job(self):
         self.app.start_button.invoke()
         self.assertFalse(self.app.busy)

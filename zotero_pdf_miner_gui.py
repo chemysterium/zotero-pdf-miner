@@ -29,6 +29,9 @@ MODES = {
 PDF_MODES = ("pdf", "pdf_folder")
 CONNECTIONS = ("Běžící Zotero (lokální API)", "Webové API")
 MAX_JOBS = 61  # the CLI's limit (ProcessPoolExecutor on Windows)
+# Measured on a 32-paper sample: 4 jobs (one model thread each) were 3.5x
+# faster than one, at about 0.45 GB of memory per job; more gained little.
+DEFAULT_JOBS = max(1, min(4, (os.cpu_count() or 1) // 2))
 # The CLI's closing line names the folder it really wrote to.
 _OUTPUT_LINE = re.compile(r"^Done\..*\bOutput: (.+?)\s*$")
 
@@ -288,7 +291,7 @@ class MinerApp(tk.Tk):
         self.front_var = tk.BooleanVar(value=True)
         self.guess_var = tk.BooleanVar()
         self.minutes_var = tk.StringVar()
-        self.jobs_var = tk.StringVar(value="1")
+        self.jobs_var = tk.StringVar(value=str(DEFAULT_JOBS))
         self.storage_var = tk.StringVar(value=settings["zotero_storage_dir"])
         self.linked_var = tk.StringVar(value=settings["zotero_linked_attachment_base_dir"])
         self.library_var = tk.StringVar(value=settings["zotero_library_id"])
@@ -391,7 +394,7 @@ class MinerApp(tk.Tk):
                 row=row, column=0, columnspan=8, sticky="w", pady=(3, 0))
         ttk.Label(options, text="Rovnice: warn = upozornit na vynechání, text = přibližný textový výřez.\n"
                   "Časový limit platí mezi články; prázdné pole = bez limitu.\n"
-                  "Souběžně: kolik článků se převádí najednou (víc procesů, víc paměti). "
+                  "Souběžně: kolik článků se převádí najednou (asi 0,5 GB paměti na každý). "
                   "Platí pro složky a Zotero, ne pro jeden PDF soubor.",
                   wraplength=self.px(770)).grid(row=5, column=0, columnspan=8, sticky="w", pady=(7, 0))
 

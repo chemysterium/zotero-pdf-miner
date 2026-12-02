@@ -681,6 +681,10 @@ def main() -> None:
                         help="Convert PDF files, or every PDF in a folder, without Zotero")
     parser.add_argument("--jobs", "-j", type=int, default=1, metavar="N",
                         help="Extract N papers at a time in separate processes (default: 1)")
+    parser.add_argument("--model-threads", type=int, metavar="N",
+                        help="CPU threads per layout-model session in each process "
+                        "(default: 1, much faster than onnxruntime's own default; "
+                        "0 = onnxruntime's default)")
     parser.add_argument("--local", "-l", action="store_true",
                         help="Read the library through a running Zotero's local API (no API key)")
     parser.add_argument("--output-dir", "-o", type=Path,
@@ -716,6 +720,11 @@ def main() -> None:
         parser.error("--max-minutes must be greater than 0")
     if not 1 <= args.jobs <= MAX_JOBS:
         parser.error(f"--jobs must be between 1 and {MAX_JOBS}")
+    if args.model_threads is not None:
+        if args.model_threads < 0:
+            parser.error("--model-threads must be 0 or more")
+        # Read when extract.py first imports PyMuPDF, here and in --jobs workers.
+        os.environ["ZOTERO_PDF_MINER_MODEL_THREADS"] = str(args.model_threads)
 
     out_dir = args.output_dir or Path(OUTPUT_DIR)
 

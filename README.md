@@ -98,7 +98,8 @@ setup, either platform can start the GUI directly with its virtual environment:
    automatically. Changes in the window last for the current session only;
    API keys are passed in the child environment, never command-line arguments.
 3. **Formátování** contains script/equation modes, metadata and other extraction
-   options. **Souběžně** sets how many papers are extracted at once (`--jobs`).
+   options. **Souběžně** sets how many papers are extracted at once (`--jobs`,
+   default 4, or half the CPU threads on smaller machines).
    **Jen vypsat plán** previews work without writing any Markdown.
 4. Click **Spustit převod**. The live log includes extraction warnings and errors.
    **Otevřít výstupní složku** opens the folder the run actually wrote to
@@ -173,9 +174,35 @@ linked files; if that file is not on this computer, the next one is tried.
 Attachments that are only a web link to a PDF are not files and are skipped.
 
 With `--jobs N` each paper is extracted in its own worker process; its report
-is printed in one piece when it finishes. Each worker needs its own memory, so
-large libraries are best started with a modest N (for example the number of
-CPU cores). A worker that crashes counts as a failed paper, not a failed run.
+is printed in one piece when it finishes. A worker that crashes counts as a
+failed paper, not a failed run.
+
+### Speed
+
+About 93 % of the time goes into pymupdf4llm's layout model (onnxruntime)
+and MuPDF's text extraction, both native code; this project's own Python
+code takes the rest. What matters is how the model uses the CPU. By default
+onnxruntime gives every model session about one thread per core; on CPUs
+with mixed core types those threads mostly wait for each other, and parallel
+workers fight over the same cores. The miner therefore runs each session on
+one thread (`--model-threads 1`, the default). The Markdown is byte-identical
+either way. Measured on 32 papers (312 pages) from a real library on a
+16-core Intel Core Ultra 7 155H:
+
+| Setup | Time | Peak memory |
+| --- | --- | --- |
+| 1 job, onnxruntime's default threads (before) | 683–719 s | 0.6 GB |
+| 1 job, 1 model thread | 157–202 s | 0.6 GB |
+| `--jobs 4`, 1 model thread | 58–108 s | 1.9 GB |
+| `--jobs 8`, 1 model thread | 83 s | 2.9 GB |
+| `--jobs 8`, onnxruntime's default threads | 979 s | 3.0 GB |
+
+More than 8–12 jobs gained nothing on this machine; each job needs about
+0.35–0.45 GB. pymupdf4llm's older rule-based mode (without the model) is not
+offered: it was barely faster than the above and lost most headings and
+tables. The thread count can also be set with the environment variable
+`ZOTERO_PDF_MINER_MODEL_THREADS`; it must be set before PyMuPDF is imported,
+which the CLI takes care of.
 
 | Flag | Effect |
 | --- | --- |
@@ -184,6 +211,7 @@ CPU cores). A worker that crashes counts as a failed paper, not a failed run.
 | `--all`, `-a` | Extract every paper in the library |
 | `--pdf PATH...` | Convert PDF files or folders of PDFs, without Zotero |
 | `--jobs N`, `-j N` | Extract N papers at a time in separate processes (default 1) |
+| `--model-threads N` | CPU threads per layout-model session in each process (default 1; 0 = onnxruntime's default) |
 | `--local`, `-l` | Use the running Zotero's local API (no API key needed) |
 | `--output-dir`, `-o` | Output folder (default `markdown/`, plus the collection name) |
 | `--force` | Overwrite existing `.md` files |

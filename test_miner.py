@@ -366,6 +366,52 @@ class PdfBatchTests(unittest.TestCase):
             self.assertRegex(output, r"\] a\.pdf\n  wrote a\.md")
 
 
+class ModelThreadTests(unittest.TestCase):
+    """The layout model's sessions exist once pymupdf is imported, so each
+    case runs in a fresh interpreter."""
+
+    def sessions(self, code, threads=None):
+        import json
+        import os
+        import subprocess
+
+        env = {k: v for k, v in os.environ.items() if k != "ZOTERO_PDF_MINER_MODEL_THREADS"}
+        if threads is not None:
+            env["ZOTERO_PDF_MINER_MODEL_THREADS"] = threads
+        script = code + "\nimport json, model_threads\nprint(json.dumps(model_threads.sessions))"
+        output = subprocess.run([sys.executable, "-c", script], cwd=Path(miner.__file__).parent,
+                                env=env, capture_output=True, text=True, timeout=120, check=True)
+        return json.loads(output.stdout.strip().splitlines()[-1])
+
+    def test_layout_model_sessions_use_one_thread_by_default(self):
+        sessions = self.sessions("import extract, pymupdf4llm")
+        self.assertTrue(sessions, "no layout-model sessions were seen")
+        self.assertEqual(set(sessions), {1})
+
+    def test_thread_count_comes_from_the_environment(self):
+        self.assertEqual(set(self.sessions("import extract", threads="3")), {3})
+        self.assertEqual(self.sessions("import extract", threads="0"), [])  # onnxruntime default
+
+    def test_too_late_after_pymupdf_was_imported(self):
+        self.assertEqual(self.sessions("import pymupdf\nimport model_threads\n"
+                                       "assert model_threads.install() is False"), [])
+
+    def test_cli_option_reaches_the_environment_of_workers(self):
+        import os
+
+        with patch.dict(os.environ), \
+                patch.object(sys, "argv", ["zotero_pdf_miner.py", "--pdf", "missing.pdf",
+                                           "--model-threads", "2"]):
+            with self.assertRaises(SystemExit):
+                miner.main()
+            self.assertEqual(os.environ["ZOTERO_PDF_MINER_MODEL_THREADS"], "2")
+        with contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(sys, "argv", ["zotero_pdf_miner.py", "--all", "--model-threads", "-1"]), \
+                self.assertRaises(SystemExit) as stopped:
+            miner.main()
+        self.assertEqual(stopped.exception.code, 2)
+
+
 class AttachmentPathTests(unittest.TestCase):
     def setUp(self):
         self.relative = {"linkMode": "linked_file", "path": "attachments:sub/paper.pdf"}

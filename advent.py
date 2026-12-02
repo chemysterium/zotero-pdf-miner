@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import re
 
+import model_threads  # noqa: F401  (must precede the first pymupdf import)
 import pymupdf
 
 CMSY = (
