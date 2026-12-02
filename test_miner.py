@@ -79,6 +79,293 @@ class CliTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 1)
 
 
+class LocalApiTests(unittest.TestCase):
+    def probe(self, status, text=""):
+        import httpx
+
+        response = httpx.Response(status, text=text, request=httpx.Request("GET", miner.LOCAL_API))
+        with patch("httpx.get", return_value=response):
+            return miner.build_client(local=True)
+
+    def test_running_zotero_with_disabled_local_api_exits_with_hint(self):
+        with self.assertRaisesRegex(SystemExit, "(?s)local API is disabled.*Allow other applications"):
+            self.probe(403, "Local API is not enabled")
+
+    def test_other_http_errors_exit_readably(self):
+        with self.assertRaisesRegex(SystemExit, "(?s)HTTP 404.*Zotero 7"):
+            self.probe(404, "Not found")
+
+    def test_enabled_local_api_builds_client(self):
+        self.assertTrue(self.probe(200, "[]").local)
+
+    def test_unreachable_zotero_exits_with_hint(self):
+        import httpx
+
+        with patch("httpx.get", side_effect=httpx.ConnectError("refused")), \
+                self.assertRaisesRegex(SystemExit, "(?s)Cannot reach.*Start Zotero"):
+            miner.build_client(local=True)
+
+
+class ItemLookupTests(unittest.TestCase):
+    def test_unknown_key_falls_back_to_a_title_search(self):
+        from pyzotero.zotero_errors import ResourceNotFoundError
+
+        zot = Mock()
+        zot.item.side_effect = ResourceNotFoundError("404")
+        zot.everything.return_value = []
+        with self.assertRaisesRegex(SystemExit, "No Zotero items matched: 'ZZZZ9999'"):
+            miner.resolve_item(zot, "ZZZZ9999")
+        self.assertEqual(zot.items.call_args.kwargs["q"], "ZZZZ9999")
+
+    def test_key_shaped_title_is_found_by_search(self):
+        from pyzotero.zotero_errors import ResourceNotFoundError
+
+        zot = Mock()
+        zot.item.side_effect = ResourceNotFoundError("404")
+        zot.everything.return_value = [
+            {"key": "PAPER001", "data": {"itemType": "journalArticle", "title": "ABSTRACT"}}]
+        self.assertEqual(miner.resolve_item(zot, "ABSTRACT")["key"], "PAPER001")
+
+    def test_existing_key_is_used_directly(self):
+        zot = Mock()
+        zot.item.return_value = {"data": {"title": "Paper"}}
+        self.assertEqual(miner.resolve_item(zot, "PAPER001"), {"title": "Paper", "key": "PAPER001"})
+        zot.items.assert_not_called()
+
+
+class RenamedTitleTests(unittest.TestCase):
+    def run_batch(self, folder, **args):
+        papers = [{"key": "PAPER001", "title": "New title"}]
+
+        def writer(pdf, out_path, item, args):
+            out_path.write_text("new", encoding="utf-8")
+
+        with contextlib.redirect_stdout(io.StringIO()) as output, \
+                patch.object(miner, "find_pdf_attachment", return_value={}), \
+                patch.object(miner, "local_pdf_path", return_value=Path("paper.pdf")), \
+                patch.object(miner, "write_markdown", side_effect=writer) as write:
+            failures = miner.process_papers(Mock(), papers, folder, export_args(**args))
+        return failures, write.call_count, output.getvalue()
+
+    def test_file_under_an_old_title_is_not_extracted_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "Old title (PAPER001).md").write_text("old", encoding="utf-8")
+            (folder / "Other paper (OTHER001).md").write_text("other", encoding="utf-8")
+            failures, writes, output = self.run_batch(folder)
+            self.assertEqual((failures, writes), (0, 0))
+            self.assertIn("already extracted as 'Old title (PAPER001).md'", output)
+            self.assertFalse((folder / "New title (PAPER001).md").exists())
+
+    def test_force_replaces_the_old_title_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "Old title (PAPER001).md").write_text("old", encoding="utf-8")
+            (folder / "Other paper (OTHER001).md").write_text("other", encoding="utf-8")
+            failures, writes, output = self.run_batch(folder, force=True)
+            self.assertEqual((failures, writes), (0, 1))
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             ["New title (PAPER001).md", "Other paper (OTHER001).md"])
+            self.assertIn("removed the old-title file Old title (PAPER001).md", output)
+
+    def test_force_dry_run_keeps_the_old_title_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "Old title (PAPER001).md").write_text("old", encoding="utf-8")
+            failures, writes, output = self.run_batch(folder, force=True, dry_run=True)
+            self.assertEqual((failures, writes), (0, 0))
+            self.assertTrue((folder / "Old title (PAPER001).md").exists())
+            self.assertIn("would remove the old-title file", output)
+
+
+def make_pdf(path, text="Scientific text", metadata=None):
+    import pymupdf
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_textbox((60, 60, 520, 700), text + "\n" +
+                            "This scientific article has enough text for extraction. " * 12,
+                            fontsize=11)
+        if metadata:
+            document.set_metadata(metadata)
+        document.save(path)
+    return path
+
+
+class AttachmentChoiceTests(unittest.TestCase):
+    @staticmethod
+    def zotero(children):
+        zot = Mock()
+        zot.everything.return_value = [
+            {"key": key, "data": {"itemType": "attachment", "contentType": "application/pdf"} | data}
+            for key, data in children
+        ]
+        return zot
+
+    def test_stored_pdf_beats_linked_and_oldest_wins(self):
+        zot = self.zotero([
+            ("LINKED01", {"linkMode": "linked_file", "dateAdded": "2019-01-01T00:00:00Z"}),
+            ("NEWER001", {"linkMode": "imported_file", "dateAdded": "2024-01-01T00:00:00Z"}),
+            ("OLDER001", {"linkMode": "imported_url", "dateAdded": "2020-01-01T00:00:00Z"}),
+        ])
+        best = miner.find_pdf_attachment(zot, "PARENT01")
+        self.assertEqual(best["key"], "OLDER001")
+        self.assertEqual([a["key"] for a in best["_alternatives"]], ["NEWER001", "LINKED01"])
+
+    def test_web_link_is_not_a_pdf_file(self):
+        zot = self.zotero([("WEBLINK1", {"linkMode": "linked_url"})])
+        with self.assertRaisesRegex(miner.ProcessingError, "only a web link"):
+            miner.find_pdf_attachment(zot, "PARENT01")
+
+    def test_unsynced_pdf_falls_back_to_another_attachment(self):
+        attachment = {"key": "MISSING1", "_alternatives": [{"key": "PRESENT1"}]}
+
+        def local(candidate, base):
+            if candidate["key"] == "MISSING1":
+                raise miner.ProcessingError("PDF is not on this computer")
+            return Path("present.pdf")
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                patch.object(miner, "find_pdf_attachment", return_value=attachment), \
+                patch.object(miner, "local_pdf_path", side_effect=local), \
+                patch.object(miner, "write_markdown") as writer:
+            failures = miner.process_papers(Mock(), [{"key": "PAPER001", "title": "T"}],
+                                            Path(temporary), export_args())
+        self.assertEqual(failures, 0)
+        self.assertEqual(writer.call_args.args[0], Path("present.pdf"))
+        self.assertIn("2 PDF attachments, using present.pdf", output.getvalue())
+
+
+class StandaloneMetadataTests(unittest.TestCase):
+    def test_publisher_metadata_fills_the_front_matter(self):
+        item = miner.standalone_item(Path("x.pdf"), {
+            "title": "  Lithium  isotope separation ", "author": "Jan Novák; Petr Svoboda",
+        }, "10.1016/j.example.2019.01.001")
+        self.assertEqual(item["title"], "Lithium isotope separation")
+        self.assertEqual([c["name"] for c in item["creators"]], ["Jan Novák", "Petr Svoboda"])
+        front = miner.front_matter(item, Path("x.pdf"), 1)
+        self.assertIn('doi: "10.1016/j.example.2019.01.001"', front)
+        self.assertNotIn("zotero_link", front)
+
+    def test_file_and_tool_names_are_not_titles(self):
+        for title in ("Microsoft Word - draft.docx", "paper.pdf", "j.watres.2019.01.001",
+                      "PII: S0043-1354(19)30001-1", "Untitled", ""):
+            with self.subTest(title=title):
+                self.assertEqual(miner.standalone_item(Path("stem.pdf"), {"title": title})["title"],
+                                 "stem")
+
+    def test_author_lists(self):
+        cases = {
+            "Smith, J. and Jones, K.": ["Smith, J.", "Jones, K."],
+            "Jan Novák, Petr Svoboda": ["Jan Novák", "Petr Svoboda"],
+            "Smith, J.": ["Smith, J."],
+            "Administrator": [],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(miner._metadata_authors(text), expected)
+
+    def test_doi_from_document_info_or_marked_on_the_first_page(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as temporary:
+            marked = make_pdf(Path(temporary) / "marked.pdf",
+                              "Cite as https://doi.org/10.1234/abc.5678.")
+            unmarked = make_pdf(Path(temporary) / "unmarked.pdf", "See 10.9999/other.1 in ref 3.")
+            with pymupdf.open(marked) as document:
+                self.assertEqual(extract.find_doi(document, {}), "10.1234/abc.5678")
+                self.assertEqual(extract.find_doi(document, {"subject": "J. Chem. doi:10.5555/x1"}),
+                                 "10.5555/x1")
+            with pymupdf.open(unmarked) as document:
+                self.assertIsNone(extract.find_doi(document, {}))
+
+    def test_standalone_pdf_export_uses_its_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            pdf = make_pdf(Path(temporary) / "file.pdf", "doi: 10.1234/real.1",
+                           {"title": "A real paper title", "author": "Jan Novák"})
+            with patch.object(sys, "argv", ["zotero_pdf_miner.py", "--pdf", str(pdf)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                miner.main()
+            text = (Path(temporary) / "file.md").read_text(encoding="utf-8")
+        self.assertIn('title: "A real paper title"', text)
+        self.assertIn('  - "Jan Novák"', text)
+        self.assertIn('doi: "10.1234/real.1"', text)
+
+
+class PdfBatchTests(unittest.TestCase):
+    def run_cli(self, arguments):
+        with patch.object(sys, "argv", ["zotero_pdf_miner.py", *arguments]), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                self.assertRaises(SystemExit) as stopped:
+            miner.main()
+        return stopped.exception.code, output.getvalue()
+
+    def test_folder_export_keeps_subfolders_and_skips_existing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_pdf(root / "in" / "a.pdf")
+            make_pdf(root / "in" / "sub" / "b.PDF")
+            (root / "in" / "notes.txt").write_text("not a PDF", encoding="utf-8")
+            out = root / "out"
+            code, output = self.run_cli(["--pdf", str(root / "in"), "-o", str(out)])
+            self.assertEqual((code, sorted(p.name for p in out.rglob("*.md"))), (0, ["a.md"]))
+            self.assertIn("Found 1 PDF file(s).", output)
+            code, output = self.run_cli(["--pdf", str(root / "in"), "--recursive", "-o", str(out)])
+            self.assertEqual(code, 0)
+            self.assertTrue((out / "sub" / "b.md").is_file())
+            self.assertIn("1 extracted, 1 already there, 0 failed", output)
+
+    def test_beside_each_pdf_by_default_and_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            first = make_pdf(Path(temporary) / "one" / "a.pdf")
+            second = make_pdf(Path(temporary) / "two" / "b.pdf")
+            code, output = self.run_cli(["--pdf", str(first), str(second), "--dry-run"])
+            self.assertEqual(code, 0)
+            self.assertIn("2 would extract", output)
+            self.assertIn("Output: beside each PDF", output)
+            self.assertFalse(list(Path(temporary).rglob("*.md")))
+
+    def test_same_name_from_two_folders_cannot_overwrite_each_other(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            first = make_pdf(Path(temporary) / "one" / "paper.pdf", "First paper")
+            second = make_pdf(Path(temporary) / "two" / "paper.pdf", "Second paper")
+            out = Path(temporary) / "out"
+            code, output = self.run_cli(["--pdf", str(first), str(second), "-o", str(out)])
+            self.assertEqual(code, 1)
+            self.assertIn("already the output of", output)
+            self.assertIn("First paper", (out / "paper.md").read_text(encoding="utf-8"))
+
+    def test_empty_folder_and_bad_jobs_are_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(sys, "argv", ["zotero_pdf_miner.py", "--pdf", temporary]), \
+                    self.assertRaisesRegex(SystemExit, "No PDF files found"):
+                miner.main()
+        for jobs in ("0", "62"):
+            with self.subTest(jobs=jobs), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as stopped:
+                with patch.object(sys, "argv", ["zotero_pdf_miner.py", "--all", "--jobs", jobs]):
+                    miner.main()
+            self.assertEqual(stopped.exception.code, 2)
+
+    def test_parallel_jobs_extract_in_worker_processes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in "abc":
+                make_pdf(root / "in" / f"{name}.pdf", f"Paper {name} body")
+            (root / "in" / "broken.pdf").write_text("not a PDF", encoding="utf-8")
+            code, output = self.run_cli(["--pdf", str(root / "in"), "--jobs", "2",
+                                         "-o", str(root / "out")])
+            self.assertEqual(code, 1, output)
+            self.assertIn("3 extracted, 0 already there, 1 failed", output)
+            for name in "abc":
+                self.assertIn(f"Paper {name} body",
+                              (root / "out" / f"{name}.md").read_text(encoding="utf-8"))
+            # Each paper's report stays in one piece under its own header.
+            self.assertRegex(output, r"\] a\.pdf\n  wrote a\.md")
+
+
 class AttachmentPathTests(unittest.TestCase):
     def setUp(self):
         self.relative = {"linkMode": "linked_file", "path": "attachments:sub/paper.pdf"}

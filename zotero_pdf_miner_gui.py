@@ -6,6 +6,8 @@ import configparser
 import math
 import os
 import queue
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -19,11 +21,16 @@ from tkinter import filedialog, font, messagebox, ttk
 ROOT = Path(__file__).resolve().parent
 MODES = {
     "PDF soubor": "pdf",
+    "Složka s PDF": "pdf_folder",
     "Kolekce Zotera": "collection",
     "Položka Zotera": "item",
     "Celá knihovna": "library",
 }
+PDF_MODES = ("pdf", "pdf_folder")
 CONNECTIONS = ("Běžící Zotero (lokální API)", "Webové API")
+MAX_JOBS = 61  # the CLI's limit (ProcessPoolExecutor on Windows)
+# The CLI's closing line names the folder it really wrote to.
+_OUTPUT_LINE = re.compile(r"^Done\..*\bOutput: (.+?)\s*$")
 
 
 def read_settings() -> dict[str, str]:
@@ -72,6 +79,7 @@ class ExportOptions:
     front_matter: bool = True
     guess_glyphs: bool = False
     max_minutes: str = ""
+    jobs: str = "1"
     storage_dir: str = ""
     linked_base_dir: str = ""
     library_id: str = ""
@@ -85,6 +93,12 @@ class ExportOptions:
             if not query or not Path(query).expanduser().is_file():
                 raise ValueError("Vyberte existující PDF soubor.")
             command += ["--pdf", str(Path(query).expanduser().resolve())]
+        elif self.mode == "pdf_folder":
+            if not query or not Path(query).expanduser().is_dir():
+                raise ValueError("Vyberte existující složku s PDF soubory.")
+            command += ["--pdf", str(Path(query).expanduser().resolve())]
+            if self.recursive:
+                command.append("--recursive")
         elif self.mode == "collection":
             if not query:
                 raise ValueError("Zadejte název nebo klíč kolekce Zotera.")
@@ -99,7 +113,7 @@ class ExportOptions:
         else:
             raise ValueError("Vyberte zdroj převodu.")
 
-        if self.mode != "pdf":
+        if self.mode not in PDF_MODES:
             if self.library_type not in ("user", "group"):
                 raise ValueError("Typ knihovny musí být user nebo group.")
             if not self.local and not (self.library_id.strip() and self.api_key.strip()):
@@ -123,6 +137,14 @@ class ExportOptions:
                 raise ValueError("Časový limit musí být kladné konečné číslo v minutách.")
             if self.mode != "pdf":
                 command += ["--max-minutes", str(minutes)]
+        try:
+            jobs = int(self.jobs.strip() or "1")
+        except ValueError:
+            raise ValueError(f"Počet souběžných převodů musí být celé číslo 1–{MAX_JOBS}.") from None
+        if not 1 <= jobs <= MAX_JOBS:
+            raise ValueError(f"Počet souběžných převodů musí být celé číslo 1–{MAX_JOBS}.")
+        if jobs > 1 and self.mode != "pdf":
+            command += ["--jobs", str(jobs)]
         if self.scripts not in ("unicode", "html") or self.equations not in ("warn", "text"):
             raise ValueError("Neplatné nastavení indexů nebo rovnic.")
         command += ["--scripts", self.scripts, "--equations", self.equations]
@@ -143,7 +165,7 @@ class ExportOptions:
     def environment(self) -> dict[str, str]:
         environment = os.environ.copy()
         environment.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-        if self.mode != "pdf":
+        if self.mode not in PDF_MODES:
             for key, value in (
                 ("ZOTERO_LIBRARY_ID", self.library_id),
                 ("ZOTERO_LIBRARY_TYPE", self.library_type),
@@ -159,6 +181,8 @@ class ExportOptions:
             return Path(self.output_dir.strip()).expanduser().resolve()
         if self.mode == "pdf":
             return Path(self.query.strip()).expanduser().resolve().parent
+        if self.mode == "pdf_folder":
+            return Path(self.query.strip()).expanduser().resolve()
         path = Path(default).expanduser()
         return path if path.is_absolute() else ROOT / path
 
@@ -174,6 +198,8 @@ class ExportJob:
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            # Its own process group, so Stop also reaches --jobs workers.
+            start_new_session=sys.platform != "win32",
         )
         threading.Thread(target=self._read_output, daemon=True).start()
 
@@ -189,7 +215,7 @@ class ExportJob:
         if self.process.poll() is None:
             self.cancelled = True
             try:
-                self.process.terminate()
+                self._signal_tree(force=False)
             except OSError:
                 if self.process.poll() is None:
                     raise
@@ -197,10 +223,31 @@ class ExportJob:
             timer.daemon = True
             timer.start()
 
+    def _signal_tree(self, force: bool):
+        """End the CLI and the worker processes it started for --jobs."""
+        if sys.platform == "win32":
+            # Terminating only the parent would leave its workers running.
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(self.process.pid)],
+                    capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if self.process.poll() is None:
+                self.process.kill() if force else self.process.terminate()
+        else:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL if force else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                self.process.kill() if force else self.process.terminate()
+
     def _kill_if_running(self):
         if self.process.poll() is None:
             try:
-                self.process.kill()
+                self._signal_tree(force=True)
             except OSError:
                 if self.process.poll() is None:
                     raise
@@ -211,13 +258,18 @@ class MinerApp(tk.Tk):
         settings = read_settings()
         super().__init__()
         self.title("Zotero PDF Miner")
-        self.geometry("980x800")
-        self.minsize(820, 720)
+        # Pixel sizes are designed at 96 DPI; fonts follow the system scale.
+        self.scale = max(1.0, self.winfo_fpixels("1i") / 96)
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        width, height = min(self.px(980), screen_w - 40), min(self.px(800), screen_h - 80)
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(self.px(820), width), min(self.px(640), height))
         self.configure(background="#f3f5f8")
         self.job: ExportJob | None = None
         self.busy = False
         self.close_when_done = False
         self.last_output: Path | None = None
+        self.reported_output: Path | None = None
         self.default_output = settings["output_dir"]
         self.controls: list[tuple[ttk.Widget, str]] = []
         self.source_values = {mode: "" for mode in MODES.values()}
@@ -236,6 +288,7 @@ class MinerApp(tk.Tk):
         self.front_var = tk.BooleanVar(value=True)
         self.guess_var = tk.BooleanVar()
         self.minutes_var = tk.StringVar()
+        self.jobs_var = tk.StringVar(value="1")
         self.storage_var = tk.StringVar(value=settings["zotero_storage_dir"])
         self.linked_var = tk.StringVar(value=settings["zotero_linked_attachment_base_dir"])
         self.library_var = tk.StringVar(value=settings["zotero_library_id"])
@@ -247,6 +300,10 @@ class MinerApp(tk.Tk):
         self._refresh_source()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_timer = self.after(80, self._poll)
+
+    def px(self, value: int) -> int:
+        """A 96-DPI pixel size at the screen's scale."""
+        return round(value * self.scale)
 
     def _control(self, widget, state="normal"):
         self.controls.append((widget, state))
@@ -287,12 +344,12 @@ class MinerApp(tk.Tk):
         self.query_label.grid(row=1, column=0, sticky="w", padx=(0, 14))
         self.query_entry = self._control(ttk.Entry(convert, textvariable=self.query_var))
         self.query_entry.grid(row=1, column=1, sticky="ew", pady=4)
-        self.pdf_button = self._control(ttk.Button(convert, text="Vybrat PDF…", command=self.choose_pdf))
+        self.pdf_button = self._control(ttk.Button(convert, text="Vybrat PDF…", command=self.choose_source))
         self.pdf_button.grid(row=1, column=2, padx=(8, 0))
         ttk.Label(convert, text="Výstupní složka").grid(row=2, column=0, sticky="w", padx=(0, 14))
         self._control(ttk.Entry(convert, textvariable=self.output_var)).grid(row=2, column=1, sticky="ew", pady=8)
         self._control(ttk.Button(convert, text="Vybrat složku…", command=lambda: self.choose_folder(self.output_var))).grid(row=2, column=2, padx=(8, 0))
-        ttk.Label(convert, textvariable=self.hint_var, wraplength=730).grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        ttk.Label(convert, textvariable=self.hint_var, wraplength=self.px(730)).grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 10))
         self.recursive_check = self._control(ttk.Checkbutton(convert, text="Včetně podkolekcí", variable=self.recursive_var))
         self.recursive_check.grid(row=4, column=0, columnspan=2, sticky="w")
         self._control(ttk.Checkbutton(convert, text="Jen vypsat plán (bez zápisu)", variable=self.dry_var)).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
@@ -311,7 +368,7 @@ class MinerApp(tk.Tk):
         self._setting_entry(settings, 4, "Základ propojených PDF", self.linked_var, browse=True)
         ttk.Label(settings, text="Lokální API: spusťte Zotero a povolte komunikaci s dalšími aplikacemi.\n"
                   "Nastavení se načítá z config.ini / prostředí. Změny v okně platí jen pro tento běh.",
-                  wraplength=790).grid(row=5, column=0, columnspan=3, sticky="w", pady=(5, 12))
+                  wraplength=self.px(790)).grid(row=5, column=0, columnspan=3, sticky="w", pady=(5, 12))
         options = ttk.Frame(formatting)
         options.pack(fill="x")
         ttk.Label(options, text="Indexy").grid(row=0, column=0, sticky="w")
@@ -320,6 +377,10 @@ class MinerApp(tk.Tk):
         self._control(ttk.Combobox(options, textvariable=self.equations_var, values=("warn", "text"), state="readonly", width=8), "readonly").grid(row=0, column=3, padx=8)
         ttk.Label(options, text="Limit minut").grid(row=0, column=4, padx=(12, 0))
         self._control(ttk.Entry(options, textvariable=self.minutes_var, width=8)).grid(row=0, column=5, padx=8)
+        ttk.Label(options, text="Souběžně").grid(row=0, column=6, padx=(12, 0))
+        self.jobs_spin = self._control(ttk.Spinbox(
+            options, textvariable=self.jobs_var, from_=1, to=min(os.cpu_count() or 1, MAX_JOBS), width=4))
+        self.jobs_spin.grid(row=0, column=7, padx=8)
         for row, (label, variable) in enumerate((
             ("Bibliografická metadata (YAML)", self.front_var),
             ("Zachovat text uvnitř obrázků", self.figure_var),
@@ -327,10 +388,12 @@ class MinerApp(tk.Tk):
             ("Odhadovat nerozpoznané symboly", self.guess_var),
         ), 1):
             self._control(ttk.Checkbutton(options, text=label, variable=variable)).grid(
-                row=row, column=0, columnspan=6, sticky="w", pady=(3, 0))
+                row=row, column=0, columnspan=8, sticky="w", pady=(3, 0))
         ttk.Label(options, text="Rovnice: warn = upozornit na vynechání, text = přibližný textový výřez.\n"
-                  "Časový limit platí mezi články v Zoteru; prázdné pole = bez limitu.",
-                  wraplength=770).grid(row=5, column=0, columnspan=6, sticky="w", pady=(7, 0))
+                  "Časový limit platí mezi články; prázdné pole = bez limitu.\n"
+                  "Souběžně: kolik článků se převádí najednou (víc procesů, víc paměti). "
+                  "Platí pro složky a Zotero, ne pro jeden PDF soubor.",
+                  wraplength=self.px(770)).grid(row=5, column=0, columnspan=8, sticky="w", pady=(7, 0))
 
         actions = ttk.Frame(outer)
         actions.pack(fill="x", pady=12)
@@ -345,14 +408,16 @@ class MinerApp(tk.Tk):
         ttk.Label(outer, text="Průběh a upozornění", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         log_frame = ttk.Frame(outer)
         log_frame.pack(fill="both", expand=True)
-        self.log = tk.Text(log_frame, height=7, wrap="word", state="disabled", relief="flat",
+        # A small requested height lets the window fit short screens; the log
+        # still takes all the room the window has.
+        self.log = tk.Text(log_frame, height=5, wrap="word", state="disabled", relief="flat",
                            background="white", foreground="#24344c", padx=12, pady=10,
                            font=font.nametofont("TkFixedFont"), selectbackground="#c7def8")
         self.log.pack(side="left", fill="both", expand=True)
         scrollbar = ttk.Scrollbar(log_frame, command=self.log.yview)
         scrollbar.pack(side="right", fill="y")
         self.log.configure(yscrollcommand=scrollbar.set)
-        ttk.Label(outer, textvariable=self.status_var, wraplength=900).pack(anchor="w", pady=(10, 0))
+        ttk.Label(outer, textvariable=self.status_var, wraplength=self.px(900)).pack(anchor="w", pady=(10, 0))
 
     def _setting_entry(self, parent, row, label, variable, browse=False, **kwargs):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=5)
@@ -368,25 +433,39 @@ class MinerApp(tk.Tk):
             self.source_values[self.previous_mode] = self.query_var.get()
             self.query_var.set(self.source_values[mode])
             self.previous_mode = mode
-        self.query_label.configure(text={"pdf": "PDF soubor", "collection": "Název / klíč kolekce",
+        self.query_label.configure(text={"pdf": "PDF soubor", "pdf_folder": "Složka s PDF",
+                                         "collection": "Název / klíč kolekce",
                                          "item": "Klíč / název článku", "library": "Všechny články"}[mode])
         self.query_entry.configure(state="normal" if mode != "library" and not self.busy else "disabled")
-        self.pdf_button.configure(state="normal" if mode == "pdf" and not self.busy else "disabled")
-        self.recursive_check.configure(state="normal" if mode == "collection" and not self.busy else "disabled")
-        self.hint_var.set(
-            "Prázdná výstupní složka: Markdown vedle původního PDF." if mode == "pdf" else
-            f"Prázdná výstupní složka: {self.default_output}" +
-            (" / název kolekce." if mode == "collection" else ".")
-        )
+        self.pdf_button.configure(
+            text="Vybrat složku…" if mode == "pdf_folder" else "Vybrat PDF…",
+            state="normal" if mode in PDF_MODES and not self.busy else "disabled")
+        self.recursive_check.configure(
+            text="Včetně podsložek" if mode == "pdf_folder" else "Včetně podkolekcí",
+            state="normal" if mode in ("collection", "pdf_folder") and not self.busy else "disabled")
+        if mode == "pdf":
+            hint = "Prázdná výstupní složka: Markdown vedle původního PDF."
+        elif mode == "pdf_folder":
+            hint = "Prázdná výstupní složka: Markdown vedle každého PDF. Jinak se zachovají podsložky."
+        else:
+            hint = f"Prázdná výstupní složka: {self.default_output}" + (
+                " / název kolekce." if mode == "collection" else ".")
+        self.hint_var.set(hint)
         self._refresh_connection()
 
     def _refresh_connection(self, event=None):
-        zotero = MODES[self.mode_var.get()] != "pdf" and not self.busy
+        zotero = MODES[self.mode_var.get()] not in PDF_MODES and not self.busy
         self.connection_combo.configure(state="readonly" if zotero else "disabled")
         self.library_entry.configure(state="normal" if zotero else "disabled")
         self.type_combo.configure(state="readonly" if zotero else "disabled")
         web = zotero and self.connection_var.get() == CONNECTIONS[1]
         self.key_entry.configure(state="normal" if web else "disabled")
+
+    def choose_source(self):
+        if MODES[self.mode_var.get()] == "pdf_folder":
+            self.choose_folder(self.query_var)
+        else:
+            self.choose_pdf()
 
     def choose_pdf(self):
         filename = filedialog.askopenfilename(parent=self, title="Vybrat PDF", filetypes=[("PDF", "*.pdf"), ("Všechny soubory", "*")])
@@ -405,7 +484,7 @@ class MinerApp(tk.Tk):
             force=self.force_var.get(), dry_run=self.dry_var.get(), scripts=self.scripts_var.get(),
             equations=self.equations_var.get(), keep_figure_text=self.figure_var.get(),
             page_separators=self.pages_var.get(), front_matter=self.front_var.get(),
-            guess_glyphs=self.guess_var.get(), max_minutes=self.minutes_var.get(),
+            guess_glyphs=self.guess_var.get(), max_minutes=self.minutes_var.get(), jobs=self.jobs_var.get(),
             storage_dir=self.storage_var.get(), linked_base_dir=self.linked_var.get(),
             library_id=self.library_var.get(), library_type=self.library_type_var.get(), api_key=self.key_var.get(),
         )
@@ -436,6 +515,7 @@ class MinerApp(tk.Tk):
             messagebox.showerror("Zotero PDF Miner", str(exc), parent=self)
             return
         self.last_output = options.output_folder(self.default_output)
+        self.reported_output = None
         self.busy = True
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -459,6 +539,7 @@ class MinerApp(tk.Tk):
                     break
                 if kind == "log":
                     self._append(value)
+                    self._note_output(value)
                 else:
                     self._finished(value)
                     if self.close_when_done:
@@ -467,12 +548,21 @@ class MinerApp(tk.Tk):
                     break
         self.poll_timer = self.after(80, self._poll)
 
+    def _note_output(self, line: str):
+        """Remember the folder the CLI reports, e.g. markdown/<collection name>."""
+        match = _OUTPUT_LINE.match(line)
+        if match:
+            path = Path(match.group(1)).expanduser()
+            self.reported_output = path if path.is_absolute() else ROOT / path
+
     def _finished(self, code):
         self.busy = False
         self.progress.stop()
         for control, state in self.controls:
             control.configure(state=state)
         self._refresh_source()
+        if self.reported_output and self.reported_output.is_dir():
+            self.last_output = self.reported_output
         self.start_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
         self.open_button.configure(state="normal" if self.last_output and self.last_output.is_dir() else "disabled")
@@ -519,7 +609,24 @@ class MinerApp(tk.Tk):
         super().destroy()
 
 
+def enable_dpi_awareness():
+    """Render sharply on scaled Windows displays instead of being stretched
+    as a bitmap; Tk then sizes its fonts for the real DPI (as IDLE does)."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # system DPI aware
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()  # Windows 7
+        except (AttributeError, OSError):
+            pass
+
+
 def main():
+    enable_dpi_awareness()
     try:
         app = MinerApp()
     except (tk.TclError, configparser.Error, OSError) as exc:

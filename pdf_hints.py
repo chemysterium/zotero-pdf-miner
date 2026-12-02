@@ -104,12 +104,14 @@ class PdfHints:
     accent_chars: set[str] = field(default_factory=set)
     # What odd Latin-1 characters from math fonts decoded to ("¼" -> "=").
     residual: dict[str, Counter] = field(default_factory=dict)
+    # Symbol-font edits whose replacement waits until the whole paper shows
+    # whether the font is unmapped (see collect_hints).
+    pending_symbols: list[tuple[Edit, str]] = field(default_factory=list)
 
     def residual_map(self) -> dict[str, str]:
         """Characters to replace wherever edits missed them: each one only
         if it always decoded to the same thing in this paper."""
         return {ch: c.most_common(1)[0][0] for ch, c in self.residual.items() if len(c) == 1}
-    pending_symbols: list[tuple[Edit, str]] = field(default_factory=list)
 
     def fffd_guess(self) -> str | None:
         """The one symbol nearly all unmapped glyphs turned out to be."""

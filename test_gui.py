@@ -86,6 +86,23 @@ class ExportOptionsTests(unittest.TestCase):
         command = ExportOptions(mode="library", max_minutes="1,5").command()
         self.assertEqual(command[command.index("--max-minutes") + 1], "1.5")
 
+    def test_pdf_folder_mode_and_parallel_jobs(self):
+        with tempfile.TemporaryDirectory(prefix="miner-folder-") as temporary:
+            command = ExportOptions(mode="pdf_folder", query=temporary, recursive=True,
+                                    jobs="3", local=False).command()
+            self.assertEqual(command[command.index("--pdf") + 1], str(Path(temporary).resolve()))
+            self.assertIn("--recursive", command)
+            self.assertEqual(command[command.index("--jobs") + 1], "3")
+            self.assertNotIn("--local", command)  # no Zotero connection needed
+            self.assertEqual(ExportOptions(mode="pdf_folder", query=temporary).output_folder(),
+                             Path(temporary).resolve())
+            with self.assertRaises(ValueError):
+                ExportOptions(mode="pdf_folder", query=str(Path(temporary) / "missing")).command()
+        self.assertNotIn("--jobs", ExportOptions(mode="library", jobs="1").command())
+        for value in ("0", "62", "1.5", "many"):
+            with self.subTest(jobs=value), self.assertRaises(ValueError):
+                ExportOptions(mode="library", jobs=value).command()
+
     def test_web_key_only_goes_into_child_environment(self):
         options = ExportOptions(mode="library", local=False, library_id="123", api_key="test-secret",
                                 library_type="group", storage_dir="local storage")
@@ -167,6 +184,34 @@ class ExportJobTests(unittest.TestCase):
         finally:
             job.stop()
 
+    def test_stop_also_ends_worker_processes(self):
+        with tempfile.TemporaryDirectory(prefix="miner-tree-") as temporary:
+            beat = Path(temporary) / "beat"
+            worker = ("import pathlib, sys, time\n"
+                      "while True:\n"
+                      "    pathlib.Path(sys.argv[1]).write_text(str(time.time()))\n"
+                      "    time.sleep(0.05)\n")
+            parent = ("import subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, '-c', {worker!r}, sys.argv[1]])\n"
+                      "print('workers started', flush=True)\n"
+                      "time.sleep(60)\n")
+            command = [sys.executable, "-u", "-c", parent, str(beat)]
+            with patch.object(ExportOptions, "command", return_value=command):
+                job = ExportJob(ExportOptions())
+            try:
+                deadline = time.monotonic() + 10
+                while not beat.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(beat.exists(), "worker did not start")
+                job.stop()
+                wait_for_job(job, timeout=10)
+                time.sleep(0.5)  # let a surviving worker write again
+                before = beat.read_text()
+                time.sleep(0.5)
+                self.assertEqual(beat.read_text(), before, "a worker survived Stop")
+            finally:
+                job.stop()
+
 
 @unittest.skipUnless(sys.platform == "win32" or os.environ.get("DISPLAY"), "requires a graphical desktop")
 class WindowTests(unittest.TestCase):
@@ -211,6 +256,29 @@ class WindowTests(unittest.TestCase):
         self.app.mode_var.set("Celá knihovna")
         self.app._refresh_source()
         self.assertTrue(self.app.query_entry.instate(["disabled"]))
+
+    def test_pdf_folder_mode_switches_browse_button_and_subfolder_option(self):
+        self.app.mode_var.set("Složka s PDF")
+        self.app._refresh_source()
+        self.assertFalse(self.app.pdf_button.instate(["disabled"]))
+        self.assertEqual(self.app.pdf_button.cget("text"), "Vybrat složku…")
+        self.assertFalse(self.app.recursive_check.instate(["disabled"]))
+        self.assertEqual(self.app.recursive_check.cget("text"), "Včetně podsložek")
+        self.assertTrue(self.app.connection_combo.instate(["disabled"]))
+
+    def test_open_folder_follows_the_folder_the_cli_reports(self):
+        with tempfile.TemporaryDirectory(prefix="miner-output-") as temporary:
+            collection = Path(temporary) / "Moje kolekce"
+            collection.mkdir()
+            command = [sys.executable, "-u", "-c",
+                       f"print('Done. 0 extracted. Output: ' + {str(collection)!r})"]
+            options = ExportOptions(mode="library", output_dir=temporary)
+            with patch.object(ExportOptions, "command", return_value=command), \
+                    patch.object(self.app, "_export_options", return_value=options):
+                self.app.start_button.invoke()
+            self.settle()
+            self.assertEqual(self.app.last_output, collection)
+            self.assertFalse(self.app.open_button.instate(["disabled"]))
 
     def test_validation_is_visible_without_starting_a_job(self):
         self.app.start_button.invoke()

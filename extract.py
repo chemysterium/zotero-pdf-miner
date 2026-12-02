@@ -51,6 +51,30 @@ class Result:
     omitted_formula_pages: list[int] = field(default_factory=list)
     recovered_formulas: int = 0
     text_fallback_pages: list[int] = field(default_factory=list)
+    doi: str | None = None  # from the document info or a "doi:" on page 1
+
+
+_DOI = r"10\.\d{4,9}/[^\s\"<>]+"
+_ANY_DOI = re.compile(rf"\b({_DOI})")
+# On the page itself only a DOI that says it is one: a reference footnote
+# could cite another paper's.
+_MARKED_DOI = re.compile(rf"(?i)\bdoi(?:\.org)?\s*[:/]?\s*({_DOI})")
+
+
+def find_doi(doc, metadata: dict) -> str | None:
+    """The paper's DOI from its document info, or the first page."""
+    try:
+        for key in ("subject", "keywords", "title"):
+            match = _ANY_DOI.search(metadata.get(key) or "")
+            if match:
+                return match.group(1).rstrip(".,;:)]}'’”")
+        if doc.page_count:
+            match = _MARKED_DOI.search(doc[0].get_text())
+            if match:
+                return match.group(1).rstrip(".,;:)]}'’”")
+    except (RuntimeError, ValueError):  # a damaged first page
+        pass
+    return None
 
 
 def pdf_to_markdown(
@@ -88,6 +112,7 @@ def pdf_to_markdown(
             show_progress=False,
         )
         metadata = dict(doc.metadata or {})
+        doi = find_doi(doc, metadata)
         page_count = doc.page_count
         # Restore text-bearing pages when layout conversion returns almost
         # nothing. This includes invisible OCR layers and some visible text.
@@ -169,6 +194,7 @@ def pdf_to_markdown(
         omitted_formulas=omitted_formulas,
         omitted_formula_pages=omitted_formula_pages,
         recovered_formulas=recovered_formulas,
+        doi=doi,
     )
 
 

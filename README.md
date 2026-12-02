@@ -39,6 +39,11 @@ the full text instead of a summary, needs no LLM, and never writes to Zotero.
 pip install -r requirements.txt
 ```
 
+`requirements.txt` caps each dependency below its next major version; it was
+tested with pyzotero 1.16, PyMuPDF and pymupdf4llm 2.0. Formula detection
+depends on pymupdf4llm's layout metadata, so rerun the tests before raising
+those bounds.
+
 With Zotero running, that is all — use `--local`. To use the web API instead,
 copy `config.example.ini` to `config.ini` and fill in `zotero_library_id` and
 `zotero_api_key` from <https://www.zotero.org/settings/keys> (read access is
@@ -53,7 +58,9 @@ linked attachments use their absolute path or the configured linked-file base.
 
 A small Czech-language Tkinter interface is included, in the same style as
 PDF Cleaner. It uses the existing extraction pipeline and supports a standalone
-PDF, a Zotero collection (including subcollections), one item, or the whole library.
+PDF, a folder of PDFs (optionally with subfolders), a Zotero collection
+(including subcollections), one item, or the whole library. On Windows it is
+DPI-aware, so it stays sharp on scaled displays, and the window fits smaller screens.
 
 **Windows:** double-click `Spustit.cmd`. On first launch it creates a local
 `.venv` and installs `requirements.txt`; Python 3.10+ with Tcl/Tk and internet
@@ -89,12 +96,15 @@ setup, either platform can start the GUI directly with its virtual environment:
    automatically. Changes in the window last for the current session only;
    API keys are passed in the child environment, never command-line arguments.
 3. **Formátování** contains script/equation modes, metadata and other extraction
-   options. **Jen vypsat plán** previews work without writing any Markdown.
+   options. **Souběžně** sets how many papers are extracted at once (`--jobs`).
+   **Jen vypsat plán** previews work without writing any Markdown.
 4. Click **Spustit převod**. The live log includes extraction warnings and errors.
-   **Otevřít výstupní složku** opens the destination after the run.
+   **Otevřít výstupní složku** opens the folder the run actually wrote to
+   (for a collection, its own subfolder).
 
 Existing Markdown is preserved unless **Přepsat existující Markdown** is selected
-and confirmed. **Zastavit** terminates the current export; completed files remain
+and confirmed. **Zastavit** terminates the current export, including parallel
+worker processes; completed files remain
 and a new run skips them. An interrupted `.md.part` file may remain and will be
 replaced when that paper is retried. Original PDFs and Zotero data are not modified.
 The CLI remains available as before. Tkinter is a system/Python component, not a
@@ -121,10 +131,10 @@ python zotero_pdf_miner.py --local ABCD1234
 python zotero_pdf_miner.py --local "partial title of the paper"
 ```
 
-The whole library, an hour at a time:
+The whole library, an hour at a time, four papers at once:
 
 ```
-python zotero_pdf_miner.py --local --all --max-minutes 60
+python zotero_pdf_miner.py --local --all --max-minutes 60 --jobs 4
 ```
 
 A PDF that isn't in Zotero:
@@ -134,17 +144,44 @@ python zotero_pdf_miner.py --pdf paper.pdf
 ```
 
 This writes `paper.md` beside the PDF unless you choose a folder with `-o`.
+The YAML block then uses the PDF's own document info: its title (unless it is
+a file or tool name such as `Microsoft Word - draft.docx`), its authors, and a
+DOI found there or marked as `doi:` / `doi.org/` on the first page.
+
+Several PDFs, or every PDF in a folder (`--recursive` adds subfolders, whose
+structure is kept under `-o`):
+
+```
+python zotero_pdf_miner.py --pdf a.pdf b.pdf
+python zotero_pdf_miner.py --pdf papers/ --recursive -o notes/ --jobs 4
+```
+
+In these batch runs existing Markdown is skipped, as for Zotero collections.
 
 Files are named `<title> (<item key>).md`. Papers that already have a file are
 skipped, so rerunning a command only picks up what is new — or what an
-interrupted run didn't reach.
+interrupted run didn't reach. The check goes by item key: a paper whose title
+was edited in Zotero is still recognised by its old-title file. With `--force`
+it is extracted under the new title and the old-title file is removed.
+
+An 8-character key that Zotero doesn't know is searched for as a title instead.
+
+When an item has several PDF attachments, the oldest stored copy is used, then
+linked files; if that file is not on this computer, the next one is tried.
+Attachments that are only a web link to a PDF are not files and are skipped.
+
+With `--jobs N` each paper is extracted in its own worker process; its report
+is printed in one piece when it finishes. Each worker needs its own memory, so
+large libraries are best started with a modest N (for example the number of
+CPU cores). A worker that crashes counts as a failed paper, not a failed run.
 
 | Flag | Effect |
 | --- | --- |
 | `--collection`, `-c` | Extract every paper in a collection |
-| `--recursive`, `-r` | With `--collection`, include subcollections |
+| `--recursive`, `-r` | With `--collection`, include subcollections; with a `--pdf` folder, its subfolders |
 | `--all`, `-a` | Extract every paper in the library |
-| `--pdf FILE` | Convert one PDF file, without Zotero |
+| `--pdf PATH...` | Convert PDF files or folders of PDFs, without Zotero |
+| `--jobs N`, `-j N` | Extract N papers at a time in separate processes (default 1) |
 | `--local`, `-l` | Use the running Zotero's local API (no API key needed) |
 | `--output-dir`, `-o` | Output folder (default `markdown/`, plus the collection name) |
 | `--force` | Overwrite existing `.md` files |
@@ -215,7 +252,8 @@ Three passes per PDF:
    ligatures, µ → μ, spacing around scripts and punctuation, compound-word
    hyphens lost to line-end dehyphenation, and figure-internal text.
 
-`python -m unittest -v` runs the formatting, CLI, extraction and equation tests.
+`python -m unittest -v` runs the formatting, CLI, extraction and equation tests;
+GitHub Actions runs them on Windows and Linux for every push and pull request.
 It also tests GUI export subprocesses, Unicode paths, overwrite protection and
 cancellation. Native window tests run when a graphical desktop is available;
 GUI tests are skipped if the optional Tkinter system package is absent.
