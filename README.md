@@ -27,7 +27,7 @@ the full text instead of a summary, needs no LLM, and never writes to Zotero.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+ (PyMuPDF 2 no longer supports 3.10)
 - Zotero 7 with your PDFs synced to this computer
 - Either Zotero running with the local API enabled (Settings → Advanced →
   *Allow other applications on this computer to communicate with Zotero*),
@@ -40,7 +40,9 @@ pip install -r requirements.txt
 ```
 
 `requirements.txt` caps each dependency below its next major version; it was
-tested with pyzotero 1.16, PyMuPDF and pymupdf4llm 2.0. Formula detection
+tested with pyzotero 1.16–1.17, PyMuPDF and pymupdf4llm 2.0–2.2. Since 2.0 the
+`pymupdf4llm` module is part of the PyMuPDF wheel, which needs Python 3.11+;
+the launchers rebuild a `.venv` made with an older Python. Formula detection
 depends on pymupdf4llm's layout metadata, so rerun the tests before raising
 those bounds.
 
@@ -63,10 +65,10 @@ PDF, a folder of PDFs (optionally with subfolders), a Zotero collection
 DPI-aware, so it stays sharp on scaled displays, and the window fits smaller screens.
 
 **Windows:** double-click `Spustit.cmd`. On first launch it creates a local
-`.venv` and installs `requirements.txt`; Python 3.10+ with Tcl/Tk and internet
+`.venv` and installs `requirements.txt`; Python 3.11+ with Tcl/Tk and internet
 access for installation are required. You can also run `Setup.ps1` in PowerShell.
 
-**Linux:** use Python 3.10+ with Tk, venv and a graphical desktop. On Debian/Ubuntu,
+**Linux:** use Python 3.11+ with Tk, venv and a graphical desktop. On Debian/Ubuntu,
 install the system components with `sudo apt install python3 python3-venv python3-tk`,
 then run:
 

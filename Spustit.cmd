@@ -14,7 +14,7 @@ if errorlevel 1 (
 )
 if errorlevel 1 (
   echo Setup failed. See the details above.
-  echo Requirements: Python 3.10+ with Tcl/Tk ^(python.org installer, "tcl/tk and IDLE"^)
+  echo Requirements: Python 3.11+ with Tcl/Tk ^(python.org installer, "tcl/tk and IDLE"^)
   echo and internet access for the first installation. See "Desktop GUI" in README.md.
   pause
   popd

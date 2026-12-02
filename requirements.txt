@@ -1,13 +1,18 @@
+# Needs Python 3.11+ (PyMuPDF 2 dropped 3.10).
 # Upper bounds stop a new major release from silently changing the output.
-# Tested with pyzotero 1.16, httpx 0.28, PyMuPDF/pymupdf4llm 2.0, fonttools 4.67.
+# Tested with pyzotero 1.16-1.17, httpx 0.28-0.29, PyMuPDF/pymupdf4llm 2.0-2.2,
+# fonttools 4.65-4.67.
 pyzotero>=1.13,<2
 # Used directly by --local to probe Zotero's loopback API.
 httpx>=0.27,<1
+# Since 2.0 the pymupdf4llm module ships inside the PyMuPDF wheel; the
+# pymupdf4llm package is an empty shim. Without PyMuPDF 2 (e.g. on Python
+# 3.10, where pip falls back to PyMuPDF 1.28) "import pymupdf4llm" fails, so
+# require it here: an old Python then fails at install time, not at runtime.
+pymupdf>=2.0,<3
 # equations.py reads pymupdf4llm's layout boxes ("page_boxes"), which are not
 # a stable API: check formula detection before raising this bound.
-pymupdf4llm>=1.28,<3
-# pymupdf4llm pins its matching PyMuPDF version; pdf_hints.py uses it directly.
-pymupdf>=1.28,<3
+pymupdf4llm>=2.0,<3
 # Optional: reads glyph names stored inside embedded CFF Pi fonts, so their
 # symbols (©, °, ′, Greek) decode even when the PDF itself doesn't name them.
 fonttools>=4.40,<5
