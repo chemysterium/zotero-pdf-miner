@@ -367,34 +367,47 @@ class PdfBatchTests(unittest.TestCase):
 
 
 class ModelThreadTests(unittest.TestCase):
-    """The layout model's sessions exist once pymupdf is imported, so each
-    case runs in a fresh interpreter."""
+    """Each case extracts a PDF in a fresh interpreter: PyMuPDF 2.0 creates
+    the layout-model sessions on import, 2.2 on the first extraction."""
 
-    def sessions(self, code, threads=None):
+    def sessions(self, threads=None):
         import json
         import os
         import subprocess
 
         env = {k: v for k, v in os.environ.items() if k != "ZOTERO_PDF_MINER_MODEL_THREADS"}
+        env["PYTHONUTF8"] = "1"
         if threads is not None:
             env["ZOTERO_PDF_MINER_MODEL_THREADS"] = threads
-        script = code + "\nimport json, model_threads\nprint(json.dumps(model_threads.sessions))"
-        output = subprocess.run([sys.executable, "-c", script], cwd=Path(miner.__file__).parent,
-                                env=env, capture_output=True, text=True, timeout=120, check=True)
+        with tempfile.TemporaryDirectory() as temporary:
+            pdf = make_pdf(Path(temporary) / "paper.pdf")
+            script = ("import json, sys, extract, model_threads\n"
+                      "from pathlib import Path\n"
+                      "extract.pdf_to_markdown(Path(sys.argv[1]))\n"
+                      "print(json.dumps(model_threads.sessions))")
+            output = subprocess.run([sys.executable, "-c", script, str(pdf)],
+                                    cwd=Path(miner.__file__).parent, env=env,
+                                    capture_output=True, text=True, timeout=180)
+        self.assertEqual(output.returncode, 0, output.stderr)
         return json.loads(output.stdout.strip().splitlines()[-1])
 
     def test_layout_model_sessions_use_one_thread_by_default(self):
-        sessions = self.sessions("import extract, pymupdf4llm")
+        sessions = self.sessions()
         self.assertTrue(sessions, "no layout-model sessions were seen")
         self.assertEqual(set(sessions), {1})
 
     def test_thread_count_comes_from_the_environment(self):
-        self.assertEqual(set(self.sessions("import extract", threads="3")), {3})
-        self.assertEqual(self.sessions("import extract", threads="0"), [])  # onnxruntime default
+        self.assertEqual(set(self.sessions(threads="3")), {3})
+        self.assertEqual(self.sessions(threads="0"), [])  # onnxruntime's default
 
-    def test_too_late_after_pymupdf_was_imported(self):
-        self.assertEqual(self.sessions("import pymupdf\nimport model_threads\n"
-                                       "assert model_threads.install() is False"), [])
+    def test_install_is_idempotent(self):
+        import model_threads
+
+        with patch.dict("os.environ", {"ZOTERO_PDF_MINER_MODEL_THREADS": "1"}):
+            self.assertTrue(model_threads.install())
+            first = __import__("onnxruntime").InferenceSession
+            self.assertTrue(model_threads.install())
+            self.assertIs(__import__("onnxruntime").InferenceSession, first)
 
     def test_cli_option_reaches_the_environment_of_workers(self):
         import os
