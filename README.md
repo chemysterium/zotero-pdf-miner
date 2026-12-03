@@ -58,13 +58,13 @@ linked attachments use their absolute path or the configured linked-file base.
 
 ## Desktop GUI (Windows and Linux)
 
-A small Czech-language Tkinter interface is included, in the same style as
+A small Tkinter interface is included, in the same style as
 PDF Cleaner. It uses the existing extraction pipeline and supports a standalone
 PDF, a folder of PDFs (optionally with subfolders), a Zotero collection
 (including subcollections), one item, or the whole library. On Windows it is
 DPI-aware, so it stays sharp on scaled displays, and the window fits smaller screens.
 
-**Windows:** double-click `Spustit.cmd`. On first launch it creates a local
+**Windows:** double-click `Launch.cmd`. On first launch it creates a local
 `.venv` and installs `requirements.txt`; Python 3.11+ with Tcl/Tk and internet
 access for installation are required. You can also run `Setup.ps1` in PowerShell.
 
@@ -73,7 +73,7 @@ install the system components with `sudo apt install python3 python3-venv python
 then run:
 
 ```bash
-bash ./Spustit.sh
+bash ./launch.sh
 ```
 
 The launcher runs `setup.sh` automatically when dependencies are missing. After
@@ -89,24 +89,26 @@ setup, either platform can start the GUI directly with its virtual environment:
 .venv/bin/python zotero_pdf_miner_gui.py
 ```
 
-1. On **Převod**, choose a PDF or Zotero source and, optionally, an output folder.
-   An empty output folder follows the CLI defaults: beside a standalone PDF,
-   or the configured `markdown/` directory (plus the collection name) for Zotero.
-2. For Zotero, **Nastavení** defaults to the running local API. Enable local API
+1. On **Convert**, choose a source (**PDF file**, **PDF folder**, **Zotero
+   collection**, **Zotero item** or **Whole Zotero library**) and, optionally, an
+   output folder. An empty output folder follows the CLI defaults: beside a
+   standalone PDF, or the configured `markdown/` directory (plus the collection
+   name) for Zotero. **Dry run: list the plan, write nothing** previews the work
+   without writing any Markdown.
+2. For Zotero, **Settings** defaults to the running local API. Enable local API
    access in Zotero first. Web API credentials, storage and linked-file folders
    can be entered in this tab; `config.ini` and environment values are loaded
    automatically. Changes in the window last for the current session only;
    API keys are passed in the child environment, never command-line arguments.
-3. **Formátování** contains script/equation modes, metadata and other extraction
-   options. **Souběžně** sets how many papers are extracted at once (`--jobs`,
+3. **Formatting** contains script/equation modes, metadata and other extraction
+   options. **Parallel jobs** sets how many papers are extracted at once (`--jobs`,
    default 4, or half the CPU threads on smaller machines).
-   **Jen vypsat plán** previews work without writing any Markdown.
-4. Click **Spustit převod**. The live log includes extraction warnings and errors.
-   **Otevřít výstupní složku** opens the folder the run actually wrote to
+4. Click **Start conversion**. The live log includes extraction warnings and errors.
+   **Open output folder** opens the folder the run actually wrote to
    (for a collection, its own subfolder).
 
-Existing Markdown is preserved unless **Přepsat existující Markdown** is selected
-and confirmed. **Zastavit** terminates the current export, including parallel
+Existing Markdown is preserved unless **Overwrite existing Markdown** is selected
+and confirmed. **Stop** terminates the current export, including parallel
 worker processes; completed files remain
 and a new run skips them. An interrupted `.md.part` file may remain and will be
 replaced when that paper is retried. Original PDFs and Zotero data are not modified.

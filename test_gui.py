@@ -37,8 +37,8 @@ def wait_for_job(job, timeout=30):
 class ExportOptionsTests(unittest.TestCase):
     def test_zotero_modes_route_to_the_existing_cli(self):
         cases = [
-            ("collection", "Moje kolekce", ["--collection=Moje kolekce", "--recursive"]),
-            ("item", "Český název", ["--", "Český název"]),
+            ("collection", "My collection", ["--collection=My collection", "--recursive"]),
+            ("item", "Ångström naïve title", ["--", "Ångström naïve title"]),
             ("library", "", ["--all"]),
         ]
         for mode, query, expected in cases:
@@ -123,7 +123,7 @@ class ExportJobTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="miner-gui-") as temporary:
             folder = Path(temporary)
-            source = folder / "Český článek s mezerami.pdf"
+            source = folder / "Ångström paper with spaces.pdf"
             with pymupdf.open() as document:
                 page = document.new_page()
                 page.insert_textbox(
@@ -134,7 +134,7 @@ class ExportJobTests(unittest.TestCase):
                 )
                 document.save(source)
             original = source.read_bytes()
-            destination = folder / "Výstup s mezerami"
+            destination = folder / "Output folder – naïve"
             options = ExportOptions(query=str(source), output_dir=str(destination), dry_run=True)
             code, log = wait_for_job(ExportJob(options))
             self.assertEqual(code, 0, log)
@@ -169,13 +169,13 @@ class ExportJobTests(unittest.TestCase):
         import sys
 
         command = [sys.executable, "-u", "-c",
-                   "import time; print('Živý průběh', flush=True); time.sleep(60)"]
+                   "import time; print('Live progress – Ångström', flush=True); time.sleep(60)"]
         with patch.object(ExportOptions, "command", return_value=command):
             job = ExportJob(ExportOptions())
         try:
             kind, value = job.events.get(timeout=10)
             self.assertEqual(kind, "log")
-            self.assertIn("Živý průběh", value)
+            self.assertIn("Live progress – Ångström", value)
             job.stop()
             code, _ = wait_for_job(job, timeout=10)
             self.assertTrue(job.cancelled)
@@ -241,34 +241,34 @@ class WindowTests(unittest.TestCase):
 
     def test_modes_preserve_queries_and_disable_inapplicable_controls(self):
         self.app.query_var.set("paper.pdf")
-        self.app.mode_var.set("Kolekce Zotera")
+        self.app.mode_var.set("Zotero collection")
         self.app._refresh_source()
-        self.app.query_var.set("Moje kolekce")
+        self.app.query_var.set("My collection")
         self.assertFalse(self.app.recursive_check.instate(["disabled"]))
         self.assertTrue(self.app.pdf_button.instate(["disabled"]))
-        self.app.mode_var.set("PDF soubor")
+        self.app.mode_var.set("PDF file")
         self.app._refresh_source()
         self.assertEqual(self.app.query_var.get(), "paper.pdf")
         self.assertTrue(self.app.recursive_check.instate(["disabled"]))
-        self.app.mode_var.set("Kolekce Zotera")
+        self.app.mode_var.set("Zotero collection")
         self.app._refresh_source()
-        self.assertEqual(self.app.query_var.get(), "Moje kolekce")
-        self.app.mode_var.set("Celá knihovna")
+        self.assertEqual(self.app.query_var.get(), "My collection")
+        self.app.mode_var.set("Whole Zotero library")
         self.app._refresh_source()
         self.assertTrue(self.app.query_entry.instate(["disabled"]))
 
     def test_pdf_folder_mode_switches_browse_button_and_subfolder_option(self):
-        self.app.mode_var.set("Složka s PDF")
+        self.app.mode_var.set("PDF folder")
         self.app._refresh_source()
         self.assertFalse(self.app.pdf_button.instate(["disabled"]))
-        self.assertEqual(self.app.pdf_button.cget("text"), "Vybrat složku…")
+        self.assertEqual(self.app.pdf_button.cget("text"), "Choose folder…")
         self.assertFalse(self.app.recursive_check.instate(["disabled"]))
-        self.assertEqual(self.app.recursive_check.cget("text"), "Včetně podsložek")
+        self.assertEqual(self.app.recursive_check.cget("text"), "Include subfolders")
         self.assertTrue(self.app.connection_combo.instate(["disabled"]))
 
     def test_open_folder_follows_the_folder_the_cli_reports(self):
         with tempfile.TemporaryDirectory(prefix="miner-output-") as temporary:
-            collection = Path(temporary) / "Moje kolekce"
+            collection = Path(temporary) / "My collection"
             collection.mkdir()
             command = [sys.executable, "-u", "-c",
                        f"print('Done. 0 extracted. Output: ' + {str(collection)!r})"]
@@ -284,7 +284,7 @@ class WindowTests(unittest.TestCase):
         from zotero_pdf_miner_gui import DEFAULT_JOBS
 
         self.assertEqual(self.app.jobs_var.get(), str(DEFAULT_JOBS))
-        self.app.mode_var.set("Celá knihovna")
+        self.app.mode_var.set("Whole Zotero library")
         self.app._refresh_source()
         command = self.app._export_options().command()
         if DEFAULT_JOBS > 1:
@@ -301,7 +301,7 @@ class WindowTests(unittest.TestCase):
 
     def test_native_window_runs_dry_run_and_reports_extraction_error(self):
         with tempfile.TemporaryDirectory(prefix="miner-window-") as temporary:
-            source = Path(temporary) / "Chybný dokument.pdf"
+            source = Path(temporary) / "Broken ångström document.pdf"
             source.write_text("not a PDF", encoding="utf-8")
             self.app.query_var.set(str(source))
             self.app.dry_var.set(True)
@@ -309,12 +309,12 @@ class WindowTests(unittest.TestCase):
             self.assertTrue(self.app.busy)
             self.assertTrue(self.app.start_button.instate(["disabled"]))
             self.settle()
-            self.assertIn("Nic se nezapsalo", self.app.status_var.get())
+            self.assertIn("Nothing was written", self.app.status_var.get())
             self.assertFalse(source.with_suffix(".md").exists())
             self.app.dry_var.set(False)
             self.app.start_button.invoke()
             self.settle()
-            self.assertIn("chybou", self.app.status_var.get())
+            self.assertIn("failed", self.app.status_var.get())
             self.assertIn("Failed to extract", self.app.log.get("1.0", "end"))
             self.assertFalse(self.app.start_button.instate(["disabled"]))
 
@@ -327,7 +327,7 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(self.app.busy)
         self.app.stop_button.invoke()
         self.settle()
-        self.assertIn("Zastaveno", self.app.status_var.get())
+        self.assertIn("Stopped", self.app.status_var.get())
         self.assertIsNotNone(self.app.job.process.poll())
         self.assertFalse(self.app.start_button.instate(["disabled"]))
 

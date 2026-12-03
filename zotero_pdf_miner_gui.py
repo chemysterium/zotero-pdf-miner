@@ -20,14 +20,14 @@ from tkinter import filedialog, font, messagebox, ttk
 
 ROOT = Path(__file__).resolve().parent
 MODES = {
-    "PDF soubor": "pdf",
-    "Složka s PDF": "pdf_folder",
-    "Kolekce Zotera": "collection",
-    "Položka Zotera": "item",
-    "Celá knihovna": "library",
+    "PDF file": "pdf",
+    "PDF folder": "pdf_folder",
+    "Zotero collection": "collection",
+    "Zotero item": "item",
+    "Whole Zotero library": "library",
 }
 PDF_MODES = ("pdf", "pdf_folder")
-CONNECTIONS = ("Běžící Zotero (lokální API)", "Webové API")
+CONNECTIONS = ("Running Zotero (local API)", "Zotero web API")
 MAX_JOBS = 61  # the CLI's limit (ProcessPoolExecutor on Windows)
 # Measured on a 32-paper sample: 4 jobs (one model thread each) were 3.5x
 # faster than one, at about 0.45 GB of memory per job; more gained little.
@@ -94,33 +94,33 @@ class ExportOptions:
         query = self.query.strip()
         if self.mode == "pdf":
             if not query or not Path(query).expanduser().is_file():
-                raise ValueError("Vyberte existující PDF soubor.")
+                raise ValueError("Choose an existing PDF file.")
             command += ["--pdf", str(Path(query).expanduser().resolve())]
         elif self.mode == "pdf_folder":
             if not query or not Path(query).expanduser().is_dir():
-                raise ValueError("Vyberte existující složku s PDF soubory.")
+                raise ValueError("Choose an existing folder with PDF files.")
             command += ["--pdf", str(Path(query).expanduser().resolve())]
             if self.recursive:
                 command.append("--recursive")
         elif self.mode == "collection":
             if not query:
-                raise ValueError("Zadejte název nebo klíč kolekce Zotera.")
+                raise ValueError("Enter the name or key of a Zotero collection.")
             command.append(f"--collection={query}")
             if self.recursive:
                 command.append("--recursive")
         elif self.mode == "item":
             if not query:
-                raise ValueError("Zadejte klíč položky nebo část názvu článku.")
+                raise ValueError("Enter an item key or part of a paper title.")
         elif self.mode == "library":
             command.append("--all")
         else:
-            raise ValueError("Vyberte zdroj převodu.")
+            raise ValueError("Choose what to convert.")
 
         if self.mode not in PDF_MODES:
             if self.library_type not in ("user", "group"):
-                raise ValueError("Typ knihovny musí být user nebo group.")
+                raise ValueError("The library type must be user or group.")
             if not self.local and not (self.library_id.strip() and self.api_key.strip()):
-                raise ValueError("Pro webové API vyplňte ID knihovny a API klíč v záložce Nastavení.")
+                raise ValueError("For the web API, fill in the library ID and API key on the Settings tab.")
             if self.local:
                 command.append("--local")
             if self.linked_base_dir.strip():
@@ -129,27 +129,27 @@ class ExportOptions:
         if self.output_dir.strip():
             output = Path(self.output_dir.strip()).expanduser().resolve()
             if output.exists() and not output.is_dir():
-                raise ValueError("Výstup musí být složka, nikoli soubor.")
+                raise ValueError("The output must be a folder, not a file.")
             command += ["--output-dir", str(output)]
         if self.max_minutes.strip():
             try:
                 minutes = float(self.max_minutes.strip().replace(",", "."))
             except ValueError:
-                raise ValueError("Časový limit musí být kladné číslo v minutách.") from None
+                raise ValueError("The time limit must be a positive number of minutes.") from None
             if not math.isfinite(minutes) or minutes <= 0:
-                raise ValueError("Časový limit musí být kladné konečné číslo v minutách.")
+                raise ValueError("The time limit must be a positive, finite number of minutes.")
             if self.mode != "pdf":
                 command += ["--max-minutes", str(minutes)]
         try:
             jobs = int(self.jobs.strip() or "1")
         except ValueError:
-            raise ValueError(f"Počet souběžných převodů musí být celé číslo 1–{MAX_JOBS}.") from None
+            raise ValueError(f"Parallel jobs must be a whole number from 1 to {MAX_JOBS}.") from None
         if not 1 <= jobs <= MAX_JOBS:
-            raise ValueError(f"Počet souběžných převodů musí být celé číslo 1–{MAX_JOBS}.")
+            raise ValueError(f"Parallel jobs must be a whole number from 1 to {MAX_JOBS}.")
         if jobs > 1 and self.mode != "pdf":
             command += ["--jobs", str(jobs)]
         if self.scripts not in ("unicode", "html") or self.equations not in ("warn", "text"):
-            raise ValueError("Neplatné nastavení indexů nebo rovnic.")
+            raise ValueError("Invalid scripts or equations setting.")
         command += ["--scripts", self.scripts, "--equations", self.equations]
         for enabled, flag in (
             (self.force, "--force"), (self.dry_run, "--dry-run"),
@@ -277,7 +277,7 @@ class MinerApp(tk.Tk):
         self.controls: list[tuple[ttk.Widget, str]] = []
         self.source_values = {mode: "" for mode in MODES.values()}
         self.previous_mode = "pdf"
-        self.mode_var = tk.StringVar(value="PDF soubor")
+        self.mode_var = tk.StringVar(value="PDF file")
         self.query_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.connection_var = tk.StringVar(value=CONNECTIONS[0])
@@ -297,7 +297,7 @@ class MinerApp(tk.Tk):
         self.library_var = tk.StringVar(value=settings["zotero_library_id"])
         self.library_type_var = tk.StringVar(value=settings["zotero_library_type"])
         self.key_var = tk.StringVar(value=settings["zotero_api_key"])
-        self.status_var = tk.StringVar(value="Připraveno. Vyberte zdroj a spusťte převod.")
+        self.status_var = tk.StringVar(value="Ready. Choose a source and start the conversion.")
         self.hint_var = tk.StringVar()
         self._build()
         self._refresh_source()
@@ -328,87 +328,87 @@ class MinerApp(tk.Tk):
         outer = ttk.Frame(self, padding=20)
         outer.pack(fill="both", expand=True)
         ttk.Label(outer, text="Zotero PDF Miner", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(outer, text="Vědecké články z PDF do Markdownu", padding=(0, 4, 0, 14)).pack(anchor="w")
+        ttk.Label(outer, text="Scientific papers from PDF to Markdown", padding=(0, 4, 0, 14)).pack(anchor="w")
 
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="x")
         convert = ttk.Frame(self.tabs, padding=16)
         settings = ttk.Frame(self.tabs, padding=16)
         formatting = ttk.Frame(self.tabs, padding=16)
-        self.tabs.add(convert, text="  Převod  ")
-        self.tabs.add(settings, text="  Nastavení  ")
-        self.tabs.add(formatting, text="  Formátování  ")
+        self.tabs.add(convert, text="  Convert  ")
+        self.tabs.add(settings, text="  Settings  ")
+        self.tabs.add(formatting, text="  Formatting  ")
         convert.columnconfigure(1, weight=1)
-        ttk.Label(convert, text="Zdroj", style="Section.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 14))
+        ttk.Label(convert, text="Source", style="Section.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 14))
         source = self._control(ttk.Combobox(convert, textvariable=self.mode_var, values=list(MODES), state="readonly"), "readonly")
         source.grid(row=0, column=1, columnspan=2, sticky="ew", pady=(0, 10))
         source.bind("<<ComboboxSelected>>", self._refresh_source)
-        self.query_label = ttk.Label(convert, text="PDF soubor")
+        self.query_label = ttk.Label(convert, text="PDF file")
         self.query_label.grid(row=1, column=0, sticky="w", padx=(0, 14))
         self.query_entry = self._control(ttk.Entry(convert, textvariable=self.query_var))
         self.query_entry.grid(row=1, column=1, sticky="ew", pady=4)
-        self.pdf_button = self._control(ttk.Button(convert, text="Vybrat PDF…", command=self.choose_source))
+        self.pdf_button = self._control(ttk.Button(convert, text="Choose PDF…", command=self.choose_source))
         self.pdf_button.grid(row=1, column=2, padx=(8, 0))
-        ttk.Label(convert, text="Výstupní složka").grid(row=2, column=0, sticky="w", padx=(0, 14))
+        ttk.Label(convert, text="Output folder").grid(row=2, column=0, sticky="w", padx=(0, 14))
         self._control(ttk.Entry(convert, textvariable=self.output_var)).grid(row=2, column=1, sticky="ew", pady=8)
-        self._control(ttk.Button(convert, text="Vybrat složku…", command=lambda: self.choose_folder(self.output_var))).grid(row=2, column=2, padx=(8, 0))
+        self._control(ttk.Button(convert, text="Choose folder…", command=lambda: self.choose_folder(self.output_var))).grid(row=2, column=2, padx=(8, 0))
         ttk.Label(convert, textvariable=self.hint_var, wraplength=self.px(730)).grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 10))
-        self.recursive_check = self._control(ttk.Checkbutton(convert, text="Včetně podkolekcí", variable=self.recursive_var))
+        self.recursive_check = self._control(ttk.Checkbutton(convert, text="Include subcollections", variable=self.recursive_var))
         self.recursive_check.grid(row=4, column=0, columnspan=2, sticky="w")
-        self._control(ttk.Checkbutton(convert, text="Jen vypsat plán (bez zápisu)", variable=self.dry_var)).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
-        self._control(ttk.Checkbutton(convert, text="Přepsat existující Markdown", variable=self.force_var)).grid(row=6, column=0, columnspan=2, sticky="w")
+        self._control(ttk.Checkbutton(convert, text="Dry run: list the plan, write nothing", variable=self.dry_var)).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
+        self._control(ttk.Checkbutton(convert, text="Overwrite existing Markdown", variable=self.force_var)).grid(row=6, column=0, columnspan=2, sticky="w")
 
         settings.columnconfigure(1, weight=1)
-        ttk.Label(settings, text="Připojení k Zoteru").grid(row=0, column=0, sticky="w", padx=(0, 14), pady=4)
+        ttk.Label(settings, text="Zotero connection").grid(row=0, column=0, sticky="w", padx=(0, 14), pady=4)
         self.connection_combo = self._control(ttk.Combobox(settings, textvariable=self.connection_var, values=CONNECTIONS, state="readonly"), "readonly")
         self.connection_combo.grid(row=0, column=1, columnspan=2, sticky="ew")
         self.connection_combo.bind("<<ComboboxSelected>>", self._refresh_connection)
-        self.library_entry = self._setting_entry(settings, 1, "ID knihovny", self.library_var)
+        self.library_entry = self._setting_entry(settings, 1, "Library ID", self.library_var)
         self.type_combo = self._control(ttk.Combobox(settings, textvariable=self.library_type_var, values=("user", "group"), state="readonly"), "readonly")
         self.type_combo.grid(row=1, column=2, padx=(8, 0), sticky="ew")
-        self.key_entry = self._setting_entry(settings, 2, "API klíč", self.key_var, show="*")
+        self.key_entry = self._setting_entry(settings, 2, "API key", self.key_var, show="*")
         self._setting_entry(settings, 3, "Zotero storage", self.storage_var, browse=True)
-        self._setting_entry(settings, 4, "Základ propojených PDF", self.linked_var, browse=True)
-        ttk.Label(settings, text="Lokální API: spusťte Zotero a povolte komunikaci s dalšími aplikacemi.\n"
-                  "Nastavení se načítá z config.ini / prostředí. Změny v okně platí jen pro tento běh.",
+        self._setting_entry(settings, 4, "Linked PDF base folder", self.linked_var, browse=True)
+        ttk.Label(settings, text="Local API: start Zotero and allow other applications to communicate with it.\n"
+                  "Settings are read from config.ini / the environment. Changes here apply only to this session.",
                   wraplength=self.px(790)).grid(row=5, column=0, columnspan=3, sticky="w", pady=(5, 12))
         options = ttk.Frame(formatting)
         options.pack(fill="x")
-        ttk.Label(options, text="Indexy").grid(row=0, column=0, sticky="w")
+        ttk.Label(options, text="Sub/superscripts").grid(row=0, column=0, sticky="w")
         self._control(ttk.Combobox(options, textvariable=self.scripts_var, values=("unicode", "html"), state="readonly", width=10), "readonly").grid(row=0, column=1, padx=(8, 20))
-        ttk.Label(options, text="Rovnice").grid(row=0, column=2, sticky="w")
+        ttk.Label(options, text="Equations").grid(row=0, column=2, sticky="w")
         self._control(ttk.Combobox(options, textvariable=self.equations_var, values=("warn", "text"), state="readonly", width=8), "readonly").grid(row=0, column=3, padx=8)
-        ttk.Label(options, text="Limit minut").grid(row=0, column=4, padx=(12, 0))
+        ttk.Label(options, text="Time limit (min)").grid(row=0, column=4, padx=(12, 0))
         self._control(ttk.Entry(options, textvariable=self.minutes_var, width=8)).grid(row=0, column=5, padx=8)
-        ttk.Label(options, text="Souběžně").grid(row=0, column=6, padx=(12, 0))
+        ttk.Label(options, text="Parallel jobs").grid(row=0, column=6, padx=(12, 0))
         self.jobs_spin = self._control(ttk.Spinbox(
             options, textvariable=self.jobs_var, from_=1, to=min(os.cpu_count() or 1, MAX_JOBS), width=4))
         self.jobs_spin.grid(row=0, column=7, padx=8)
         for row, (label, variable) in enumerate((
-            ("Bibliografická metadata (YAML)", self.front_var),
-            ("Zachovat text uvnitř obrázků", self.figure_var),
-            ("Vyznačit hranice stránek", self.pages_var),
-            ("Odhadovat nerozpoznané symboly", self.guess_var),
+            ("Bibliographic metadata (YAML front matter)", self.front_var),
+            ("Keep text inside figures", self.figure_var),
+            ("Mark page boundaries", self.pages_var),
+            ("Guess unrecognised symbols", self.guess_var),
         ), 1):
             self._control(ttk.Checkbutton(options, text=label, variable=variable)).grid(
                 row=row, column=0, columnspan=8, sticky="w", pady=(3, 0))
-        ttk.Label(options, text="Rovnice: warn = upozornit na vynechání, text = přibližný textový výřez.\n"
-                  "Časový limit platí mezi články; prázdné pole = bez limitu.\n"
-                  "Souběžně: kolik článků se převádí najednou (asi 0,5 GB paměti na každý). "
-                  "Platí pro složky a Zotero, ne pro jeden PDF soubor.",
+        ttk.Label(options, text="Equations: warn = flag omitted equations, text = approximate text extract.\n"
+                  "The time limit is checked between papers; empty = no limit.\n"
+                  "Parallel jobs: how many papers are converted at once (about 0.5 GB of memory each). "
+                  "Applies to folders and Zotero, not to a single PDF file.",
                   wraplength=self.px(770)).grid(row=5, column=0, columnspan=8, sticky="w", pady=(7, 0))
 
         actions = ttk.Frame(outer)
         actions.pack(fill="x", pady=12)
-        self.start_button = ttk.Button(actions, text="Spustit převod", style="Primary.TButton", command=self.start)
+        self.start_button = ttk.Button(actions, text="Start conversion", style="Primary.TButton", command=self.start)
         self.start_button.pack(side="left")
-        self.stop_button = ttk.Button(actions, text="Zastavit", command=self.stop, state="disabled")
+        self.stop_button = ttk.Button(actions, text="Stop", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
-        self.open_button = ttk.Button(actions, text="Otevřít výstupní složku", command=self.open_output, state="disabled")
+        self.open_button = ttk.Button(actions, text="Open output folder", command=self.open_output, state="disabled")
         self.open_button.pack(side="right")
         self.progress = ttk.Progressbar(outer, mode="indeterminate")
         self.progress.pack(fill="x", pady=(0, 12))
-        ttk.Label(outer, text="Průběh a upozornění", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
+        ttk.Label(outer, text="Progress and warnings", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         log_frame = ttk.Frame(outer)
         log_frame.pack(fill="both", expand=True)
         # A small requested height lets the window fit short screens; the log
@@ -427,7 +427,7 @@ class MinerApp(tk.Tk):
         entry = self._control(ttk.Entry(parent, textvariable=variable, **kwargs))
         entry.grid(row=row, column=1, columnspan=1 if browse or row == 1 else 2, sticky="ew")
         if browse:
-            self._control(ttk.Button(parent, text="Vybrat…", command=lambda: self.choose_folder(variable))).grid(row=row, column=2, padx=(8, 0))
+            self._control(ttk.Button(parent, text="Browse…", command=lambda: self.choose_folder(variable))).grid(row=row, column=2, padx=(8, 0))
         return entry
 
     def _refresh_source(self, event=None):
@@ -436,23 +436,23 @@ class MinerApp(tk.Tk):
             self.source_values[self.previous_mode] = self.query_var.get()
             self.query_var.set(self.source_values[mode])
             self.previous_mode = mode
-        self.query_label.configure(text={"pdf": "PDF soubor", "pdf_folder": "Složka s PDF",
-                                         "collection": "Název / klíč kolekce",
-                                         "item": "Klíč / název článku", "library": "Všechny články"}[mode])
+        self.query_label.configure(text={"pdf": "PDF file", "pdf_folder": "PDF folder",
+                                         "collection": "Collection name / key",
+                                         "item": "Item key / paper title", "library": "All papers"}[mode])
         self.query_entry.configure(state="normal" if mode != "library" and not self.busy else "disabled")
         self.pdf_button.configure(
-            text="Vybrat složku…" if mode == "pdf_folder" else "Vybrat PDF…",
+            text="Choose folder…" if mode == "pdf_folder" else "Choose PDF…",
             state="normal" if mode in PDF_MODES and not self.busy else "disabled")
         self.recursive_check.configure(
-            text="Včetně podsložek" if mode == "pdf_folder" else "Včetně podkolekcí",
+            text="Include subfolders" if mode == "pdf_folder" else "Include subcollections",
             state="normal" if mode in ("collection", "pdf_folder") and not self.busy else "disabled")
         if mode == "pdf":
-            hint = "Prázdná výstupní složka: Markdown vedle původního PDF."
+            hint = "Empty output folder: Markdown is written next to the PDF."
         elif mode == "pdf_folder":
-            hint = "Prázdná výstupní složka: Markdown vedle každého PDF. Jinak se zachovají podsložky."
+            hint = "Empty output folder: Markdown next to each PDF. Otherwise the subfolders are kept."
         else:
-            hint = f"Prázdná výstupní složka: {self.default_output}" + (
-                " / název kolekce." if mode == "collection" else ".")
+            hint = f"Empty output folder: {self.default_output}" + (
+                " / collection name." if mode == "collection" else ".")
         self.hint_var.set(hint)
         self._refresh_connection()
 
@@ -471,12 +471,12 @@ class MinerApp(tk.Tk):
             self.choose_pdf()
 
     def choose_pdf(self):
-        filename = filedialog.askopenfilename(parent=self, title="Vybrat PDF", filetypes=[("PDF", "*.pdf"), ("Všechny soubory", "*")])
+        filename = filedialog.askopenfilename(parent=self, title="Choose PDF", filetypes=[("PDF", "*.pdf"), ("All files", "*")])
         if filename:
             self.query_var.set(filename)
 
     def choose_folder(self, variable):
-        folder = filedialog.askdirectory(parent=self, title="Vybrat složku", mustexist=True)
+        folder = filedialog.askdirectory(parent=self, title="Choose folder", mustexist=True)
         if folder:
             variable.set(folder)
 
@@ -509,12 +509,12 @@ class MinerApp(tk.Tk):
             options = self._export_options()
             options.command()
             if options.force and not options.dry_run and not messagebox.askyesno(
-                "Přepsat Markdown", "Existující Markdown soubory v cíli se mohou přepsat. Pokračovat?", parent=self
+                "Overwrite Markdown", "Existing Markdown files in the destination may be overwritten. Continue?", parent=self
             ):
                 return
             self.job = ExportJob(options)
         except (ValueError, OSError) as exc:
-            self.status_var.set("Převod se nepodařilo spustit.")
+            self.status_var.set("The conversion could not be started.")
             messagebox.showerror("Zotero PDF Miner", str(exc), parent=self)
             return
         self.last_output = options.output_folder(self.default_output)
@@ -523,8 +523,8 @@ class MinerApp(tk.Tk):
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
-        self._append("Kontrola plánu — soubory se nezapisují.\n" if options.dry_run else "Spouštím převod…\n")
-        self.status_var.set("Zpracovávám… Podrobnosti a případná upozornění jsou v protokolu.")
+        self._append("Dry run — no files are written.\n" if options.dry_run else "Starting the conversion…\n")
+        self.status_var.set("Working… Details and any warnings are in the log.")
         for control, _ in self.controls:
             control.configure(state="disabled")
         self.start_button.configure(state="disabled")
@@ -570,11 +570,11 @@ class MinerApp(tk.Tk):
         self.stop_button.configure(state="disabled")
         self.open_button.configure(state="normal" if self.last_output and self.last_output.is_dir() else "disabled")
         if self.job.cancelled:
-            text = "Zastaveno. Hotové soubory zůstaly uložené; převod můžete spustit znovu."
+            text = "Stopped. Finished files were kept; you can start the conversion again."
         elif code == 0:
-            text = "Plán dokončen. Nic se nezapsalo." if self.dry_var.get() else "Hotovo. Zkontrolujte případná upozornění v protokolu."
+            text = "Dry run finished. Nothing was written." if self.dry_var.get() else "Done. Check the log for any warnings."
         else:
-            text = "Převod skončil chybou. Podrobnosti najdete v protokolu výše."
+            text = "The conversion failed. See the log above for details."
         self.status_var.set(text)
         self._append("\n" + text + "\n")
 
@@ -583,7 +583,7 @@ class MinerApp(tk.Tk):
             try:
                 self.job.stop()
                 self.stop_button.configure(state="disabled")
-                self.status_var.set("Zastavuji… Dokončené soubory zůstanou zachované.")
+                self.status_var.set("Stopping… Finished files will be kept.")
             except OSError as exc:
                 messagebox.showerror("Zotero PDF Miner", str(exc), parent=self)
 
@@ -595,11 +595,11 @@ class MinerApp(tk.Tk):
                 else:
                     subprocess.Popen(["xdg-open", str(self.last_output)])
             except OSError as exc:
-                messagebox.showerror("Otevřít složku", str(exc), parent=self)
+                messagebox.showerror("Open folder", str(exc), parent=self)
 
     def close(self):
         if self.busy:
-            if messagebox.askyesno("Ukončit převod", "Probíhá převod. Zastavit ho a zavřít aplikaci?", parent=self):
+            if messagebox.askyesno("Quit", "A conversion is running. Stop it and close the application?", parent=self):
                 self.close_when_done = True
                 self.stop()
         else:
@@ -633,7 +633,7 @@ def main():
     try:
         app = MinerApp()
     except (tk.TclError, configparser.Error, OSError) as exc:
-        error = f"Aplikaci nelze spustit: {exc}\nLinux: nainstalujte python3-tk a použijte grafické prostředí."
+        error = f"The application cannot start: {exc}\nLinux: install python3-tk and run it in a graphical session."
         try:
             messagebox.showerror("Zotero PDF Miner", error)
         except tk.TclError:
