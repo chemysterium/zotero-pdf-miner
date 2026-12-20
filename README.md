@@ -1,5 +1,13 @@
 # Zotero PDF Miner
 
+> [!IMPORTANT]
+> **Development has moved to [Zotero PDF Toolkit](https://github.com/chemysterium/zotero-pdf-toolkit).**
+> This project is no longer maintained. No further updates or bug fixes are planned here.
+>
+> To export papers from Zotero, choose a Zotero item or collection and select **Full text (Markdown)**. Use **Dry run** to preview the files.
+>
+> [Installation and setup](https://github.com/chemysterium/zotero-pdf-toolkit#getting-started) · [Report an issue with the toolkit](https://github.com/chemysterium/zotero-pdf-toolkit/issues)
+
 Extract the text of the PDFs in your [Zotero](https://www.zotero.org/) library
 into Markdown files — one `.md` per paper — keeping the formatting that
 scientific papers depend on:
